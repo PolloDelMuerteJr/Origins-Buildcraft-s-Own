@@ -3,7 +3,7 @@
 	"id": "origin-buildcrafts-own",
 	"version": "${version}",
 	"name": "Origins: BuildCraft's own",
-	"description": "This is an Origins Addon mod, current it add one Origin. The Giant! A realistic interpretation of a player scaled up to twice their normal size! \nThis mod was made with substantial use of AI",
+	"description": "This is an Origins Addon mod, current it add one Origin. The Giant! A realistic interpretation of a player scaled up to twice their normal size! \nThis mod is AI assisted",
 	"authors": [
 		"PolloDelMuerteJr"
 	],
@@ -18,7 +18,8 @@
 			"name.modid.OriginBuildCraftSOwn"
 		],
 		"client": [
-			"name.modid.client.OriginBuildCraftSOwnClient"
+			"name.modid.client.OriginBuildCraftSOwnClient",
+			"name.modid.client.CompassTeleportClient"
 		]
 	},
 	"mixins": [

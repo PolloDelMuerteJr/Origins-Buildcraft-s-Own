@@ -31,9 +31,9 @@ public class OriginBuildCraftSOwnClient implements ClientModInitializer {
 
 		ClientPackets.registerS2C();
 
-		JumperRenderer.register();
-
 		HyperSpaceRenderer.register();
+
+		JumperRenderer.register();
 
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
 			tick(client);

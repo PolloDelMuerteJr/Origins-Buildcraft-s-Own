@@ -7,6 +7,8 @@ import net.minecraft.block.BlockState;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.item.ItemStack;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -18,6 +20,7 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
 import java.util.List;
+import java.util.Random;
 import java.util.UUID;
 
 import static name.modid.powers.JumperActive.CHARGING;
@@ -81,6 +84,7 @@ public class JumperInstabilityEventsPower extends Power {
                 setInstability(player, instability);
             }
         }
+
     }
 
     private void setInstability(PlayerEntity player, double value) {

@@ -32,6 +32,7 @@ public class OriginBuildCraftSOwn implements ModInitializer {
 
 		ModPowers.register();
 		ModEvents.register();
+		CompassTeleportManager.register();
 
 		ModConfig.load();
 

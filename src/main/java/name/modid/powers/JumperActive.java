@@ -3,6 +3,7 @@ package name.modid.powers;
 import io.github.apace100.apoli.power.Active;
 import io.github.apace100.apoli.power.Power;
 import io.github.apace100.apoli.power.PowerType;
+import name.modid.CompassTeleportManager;
 import name.modid.ModPackets;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -19,6 +20,7 @@ import net.minecraft.nbt.NbtElement;
 import net.minecraft.network.PacketByteBuf;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.registry.RegistryKey;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundCategory;
@@ -36,6 +38,8 @@ public class JumperActive extends Power implements Active {
 
     public static final Set<UUID> CHARGING = new HashSet<>();
     boolean charging = false;
+
+    boolean currentlyCompassTeleporting = false;
 
     private static final Map<UUID, Vec3d> STORED_VELOCITY = new HashMap<>();
     private static final Map<UUID, Vec3d> LOCKED_POSITIONS = new HashMap<>();
@@ -101,14 +105,66 @@ public class JumperActive extends Power implements Active {
 
         // If tick runs and onUse() did NOT run this tick,
         // we treat it as "released"
-        if (ticksSinceUse > 2 && CHARGING.contains(id)) {
-            onRelease();
+        if (ticksSinceUse > 5 && CHARGING.contains(id)) {
+            if (!currentlyCompassTeleporting) {
+                double distance = 3.2 * Math.pow(charge / 10.0, 1.2) + 10;
+                if (charge >= 400)
+                    distance = 2.2 * Math.pow((double) charge / 10, 1.4) - 107;
+
+                Vec3d look = player.getRotationVec(1.0F);
+                Vec3d target = player.getPos().add(look.multiply(distance));
+
+                Vec3d safePos = findSafePosition(
+                        (ServerWorld) player.getWorld(),
+                        player,
+                        target
+                );
+
+                player.setYaw(playerYaw);
+                player.setPitch(playerPitch);
+
+                //Final Teleport
+                if (instability < 20) {
+                    if (safePos != null) {
+                        playerTeleport(player, target.x, target.y, target.z);
+                    } else {
+                        player.damage(player.getDamageSources().inWall(), 2);
+                    }
+
+                } else if (instability < 50) { //If instability between 20 and 50, look for a safe place to teleport, else damage.
+                    if (safePos != null) {
+                        playerTeleport(player, target.x, target.y, target.z);
+                    } else {
+                        player.damage(player.getDamageSources().inWall(), 5);
+                    }
+
+                } else if (instability < 80) { //If instability between 60 and 80, look for a safe place to teleport, but dont require one.
+                    if (safePos != null) {
+                        playerTeleport(player, target.x, target.y, target.z);
+                    } else {
+                        playerTeleport(player, target.x, target.y, target.z);
+                    }
+
+                } else { // If instability over 80, just teleport them, safe or not.
+                    playerTeleport(player, target.x, target.y, target.z);
+                }
+
+                if (player.isCreative() || player.isSpectator()) {
+                    instability = 0;
+                } else if (safePos != null) {
+                    instability = instability + (Math.pow(distance, 1 / 1.4));
+                }
+                onRelease();
+            }
         }
-        // first press detection
+
+        // first press detection //TODO Unreliable at low frame rates/when lagging??? Detection can fail, and teleport can fire without the player letting go of the button
         if (ticksSinceUse == 0 && !CHARGING.contains(id) && cooldown == 0) {
             ItemStack mainHand = player.getMainHandStack();
             if (mainHand.isOf(Items.COMPASS) || mainHand.isOf(Items.RECOVERY_COMPASS)) {
-                compassTeleport(player, mainHand, world);
+                onFirstPress();
+                currentlyCompassTeleporting = true;
+                compassTeleport(player, mainHand);
             } else {
                 onFirstPress();
             }
@@ -140,27 +196,28 @@ public class JumperActive extends Power implements Active {
             player.sidewaysSpeed = 0;
             player.forwardSpeed = 0;
 
-            // hard position lock
-            double x = player.getX();
-            double y = player.getY();
-            double z = player.getZ();
-
-            player.requestTeleport(x, y, z);
-
             Vec3d locked = LOCKED_POSITIONS.get(id);
 
             if (!(player instanceof ServerPlayerEntity serverPlayer)) {
                 return;
             }
 
-            serverPlayer.teleport(
-                    serverPlayer.getServerWorld(),
-                    locked.x,
-                    locked.y,
-                    locked.z,
-                    playerYaw,
-                    playerPitch
-            );
+            if(currentlyCompassTeleporting) {
+                serverPlayer.teleport(
+                        locked.x,
+                        locked.y,
+                        locked.z
+                );
+            } else {
+                serverPlayer.teleport(
+                        serverPlayer.getServerWorld(),
+                        locked.x,
+                        locked.y,
+                        locked.z,
+                        playerYaw,
+                        playerPitch
+                );
+            }
             // Particles
             serverPlayer.getServerWorld().spawnParticles(
                     ParticleTypes.PORTAL,
@@ -284,7 +341,6 @@ public class JumperActive extends Power implements Active {
 
     private void onRelease() {
         if (!(entity instanceof ServerPlayerEntity player)) return;
-        if (!(player.getWorld() instanceof ServerWorld world)) return;
 
         if (!(cooldown == 0)) return;
 
@@ -319,80 +375,8 @@ public class JumperActive extends Power implements Active {
         Vec3d velocity = STORED_VELOCITY.getOrDefault(id, player.getVelocity());
         STORED_VELOCITY.remove(id);
 
-        double distance = 3.2 * Math.pow(charge / 10.0, 1.2) + 10;
-        if (charge >= 400)
-            distance = 2.2 * Math.pow((double) charge / 10, 1.4) - 107;
-
-        Vec3d look = player.getRotationVec(1.0F);
-        Vec3d target = player.getPos().add(look.multiply(distance));
-
-        Vec3d safePos = findSafePosition(
-                (ServerWorld) player.getWorld(),
-                player,
-                target
-        );
-
         player.setYaw(playerYaw);
         player.setPitch(playerPitch);
-
-        //Final Teleport
-        if (instability < 20) {
-            if (safePos != null) {
-                player.teleport(
-                        (ServerWorld) player.getWorld(),
-                        safePos.x,
-                        safePos.y,
-                        safePos.z,
-                        playerYaw,
-                        playerPitch
-                );
-            } else {
-                player.damage(player.getDamageSources().inWall(), 2);
-            }
-
-        } else if (instability < 50) { //If instability between 20 and 50, look for a safe place to teleport, else damage.
-            if (safePos != null) {
-                player.teleport(
-                        (ServerWorld) player.getWorld(),
-                        safePos.x,
-                        safePos.y,
-                        safePos.z,
-                        playerYaw,
-                        playerPitch
-                );
-            } else {
-                player.damage(player.getDamageSources().inWall(), 5);
-            }
-        } else if (instability < 80) { //If instability between 60 and 80, look for a safe place to teleport, but dont require one.
-            if (safePos != null) {
-                player.teleport(
-                        (ServerWorld) player.getWorld(),
-                        safePos.x,
-                        safePos.y,
-                        safePos.z,
-                        playerYaw,
-                        playerPitch
-                );
-            } else {
-                player.teleport(
-                        (ServerWorld) player.getWorld(),
-                        target.x,
-                        target.y,
-                        target.z,
-                        playerYaw,
-                        playerPitch
-                );
-            }
-        } else { // If instability over 80, just teleport them, safe or not.
-            player.teleport(
-                    (ServerWorld) player.getWorld(),
-                    target.x,
-                    target.y,
-                    target.z,
-                    playerYaw,
-                    playerPitch
-            );
-        }
 
         player.setVelocity(velocity);
         player.velocityModified = true;
@@ -420,38 +404,6 @@ public class JumperActive extends Power implements Active {
         player.getHungerManager().setFoodLevel(savedHunger);
         player.getHungerManager().setSaturationLevel(savedSaturation);
         player.getHungerManager().setExhaustion(savedExhaustion);
-
-        //Spawn Particles for effect
-        world.spawnParticles(
-                ParticleTypes.PORTAL,
-                target.x,
-                target.y,
-                target.z,
-                32,
-                0.5, 0.5, 0.5,
-                0.2
-        );
-
-        //instability Event
-        if (instability >= 40) {
-            if ((Math.random() * 100) < instability - 20) {
-                swapSelectedSlot(player);
-                instability -= 1;
-            }
-        }
-
-        player.playSound(
-                SoundEvents.ENTITY_ILLUSIONER_MIRROR_MOVE,
-                SoundCategory.PLAYERS,
-                1.0f,
-                1.0f
-        );
-
-        if (player.isCreative() || player.isSpectator()) {
-            instability = 0;
-        } else if (safePos != null) {
-            instability = instability + (Math.pow(distance, 1/1.4));
-        }
 
         PacketByteBuf instabilityBuf = PacketByteBufs.create();
         instabilityBuf.writeDouble(instability);
@@ -549,7 +501,7 @@ public class JumperActive extends Power implements Active {
         return true;
     }
 
-    private void compassTeleport (PlayerEntity player, ItemStack compass, ServerWorld world) {
+    private void compassTeleport (PlayerEntity player, ItemStack compass) {
         int x;
         int y;
         int z;
@@ -573,40 +525,12 @@ public class JumperActive extends Power implements Active {
                 String dimension = target.getDimension().getValue().toString();
 
                 if (Objects.equals(dimension, playerDimension)) {
-                    world.spawnParticles(
-                        ParticleTypes.PORTAL,
-                            x,
-                            y,
-                            z,
-                            32,
-                            0.5, 0.5, 0.5,
-                            0.2
-                    );
-                    world.spawnParticles(
-                            ParticleTypes.PORTAL,
-                            player.getX(),
-                            player.getY(),
-                            player.getZ(),
-                            32,
-                            0.5, 0.5, 0.5,
-                            0.2
-                    );
                     BlockPos targetPos = target.getPos();
                     double distance = Math.sqrt(
                             player.getBlockPos().getSquaredDistance(targetPos)
                     );
-                    player.teleport(
-                            x + 0.5,
-                            y,
-                            z + 0.5
-                    );
-                    player.playSound(
-                            SoundEvents.ENTITY_ILLUSIONER_MIRROR_MOVE,
-                            SoundCategory.PLAYERS,
-                            1.0f,
-                            1.0f
-                    );
-                    instability += (Math.pow(distance, 1/1.4))/2;
+
+                    startCompassTeleport(player, x+0.5, y, z+0.5, distance);
                     return;
                 }
             }
@@ -621,40 +545,12 @@ public class JumperActive extends Power implements Active {
                     String dimension = target.getDimension().getValue().toString();
 
                     if (Objects.equals(dimension, playerDimension)) {
-                        world.spawnParticles(
-                                ParticleTypes.PORTAL,
-                                x,
-                                y,
-                                z,
-                                32,
-                                0.5, 0.5, 0.5,
-                                0.2
-                        );
-                        world.spawnParticles(
-                                ParticleTypes.PORTAL,
-                                player.getX(),
-                                player.getY(),
-                                player.getZ(),
-                                32,
-                                0.5, 0.5, 0.5,
-                                0.2
-                        );
                         BlockPos targetPos = target.getPos();
                         double distance = Math.sqrt(
                                 player.getBlockPos().getSquaredDistance(targetPos)
                         );
-                        player.teleport(
-                                x + 0.5,
-                                y + 1,
-                                z + 0.5
-                        );
-                        player.playSound(
-                                SoundEvents.ENTITY_ILLUSIONER_MIRROR_MOVE,
-                                SoundCategory.PLAYERS,
-                                1.0f,
-                                1.0f
-                        );
-                        instability += (Math.pow(distance, 1/1.4))/2;
+
+                        startCompassTeleport(player, x+0.5, y+1.05, z+0.5, distance);
                         return;
                     }
                 }
@@ -666,45 +562,84 @@ public class JumperActive extends Power implements Active {
                     y = spawnPos.getY();
                     z = spawnPos.getZ();
 
-                    world.spawnParticles(
-                            ParticleTypes.PORTAL,
-                            x,
-                            y,
-                            z,
-                            32,
-                            0.5, 0.5, 0.5,
-                            0.2
-                    );
-                    world.spawnParticles(
-                            ParticleTypes.PORTAL,
-                            player.getX(),
-                            player.getY(),
-                            player.getZ(),
-                            32,
-                            0.5, 0.5, 0.5,
-                            0.2
-                    );
-                    player.playSound(
-                            SoundEvents.ENTITY_ILLUSIONER_MIRROR_MOVE,
-                            SoundCategory.PLAYERS,
-                            1.0f,
-                            1.0f
-                    );
                     BlockPos targetPos = player.getWorld().getSpawnPos();
                     double distance = Math.sqrt(
                             player.getBlockPos().getSquaredDistance(targetPos)
                     );
-                    player.teleport(
-                            x + 0.5,
-                            y,
-                            z + 0.5
-                    );
-                    instability += (Math.pow(distance, 1/1.4))/2;
+
+                    startCompassTeleport(player, x, y, z, distance);
                     return;
                 }
             }
         }
         player.damage(player.getDamageSources().outOfWorld(), 2);
+    }
+
+    private void startCompassTeleport(
+            PlayerEntity player,
+            double x,
+            double y,
+            double z,
+            double distance
+    ) {
+
+        if (!(player instanceof ServerPlayerEntity serverPlayer)) {
+            return;
+        }
+
+        currentlyCompassTeleporting = true;
+
+        CompassTeleportManager.begin(
+                serverPlayer,
+                x, y, z,
+
+                p -> {
+                    playerTeleport(p, x, y, z);
+
+                    instability +=
+                            Math.pow(distance, 1.0 / 1.4) / 2.0;
+                }
+        );
+    }
+
+    //A method to teleport the player. Provide with player, and destination cords.
+    public void playerTeleport (PlayerEntity player, double x, double y, double z) {
+        if (!(player instanceof ServerPlayerEntity serverPlayer)) {return;}
+        ServerWorld world = serverPlayer.getServerWorld();
+
+        world.spawnParticles(
+                ParticleTypes.PORTAL,
+                player.getX(),
+                player.getY(),
+                player.getZ(),
+                32,
+                0.5, 0.5, 0.5,
+                0.2
+        );
+
+        currentlyCompassTeleporting = false;
+        onRelease();
+
+        serverPlayer.teleport(
+                x,
+                y,
+                z
+        );
+        world.spawnParticles(
+                ParticleTypes.PORTAL,
+                x,
+                y,
+                z,
+                32,
+                0.5, 0.5, 0.5,
+                0.2
+        );
+        player.playSound(
+                SoundEvents.ENTITY_ILLUSIONER_MIRROR_MOVE,
+                SoundCategory.PLAYERS,
+                1.0f,
+                1.0f
+        );
     }
 
     @Override
@@ -749,28 +684,5 @@ public class JumperActive extends Power implements Active {
                 || state.isOf(net.minecraft.block.Blocks.SWEET_BERRY_BUSH)
                 || state.isOf(net.minecraft.block.Blocks.WITHER_ROSE)
                 || state.isOf(net.minecraft.block.Blocks.POWDER_SNOW);
-    }
-
-    public void swapSelectedSlot(PlayerEntity player) {
-        PlayerInventory inventory = player.getInventory();
-
-        int selectedSlot = inventory.selectedSlot;
-
-        Random random = new Random();
-        int randomSlot;
-
-        do {
-            randomSlot = random.nextInt(9);
-        } while (randomSlot == selectedSlot);
-
-        // Swap the item stacks
-        ItemStack selectedItem = inventory.getStack(selectedSlot);
-        ItemStack randomItem = inventory.getStack(randomSlot);
-
-        inventory.setStack(selectedSlot, randomItem);
-        inventory.setStack(randomSlot, selectedItem);
-
-        // Select the slot containing the original item
-        inventory.selectedSlot = randomSlot;
     }
 }
